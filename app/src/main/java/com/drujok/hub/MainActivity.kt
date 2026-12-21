@@ -44,7 +44,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 const val DEFAULT_OWNER = "drujokoffical-byte"
-const val APP_VERSION = "1.1.0"
+const val APP_VERSION = "1.3.0"
 
 data class HubRelease(
     val repoName: String,
@@ -203,7 +203,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                         }
                     ) {
                         Column(Modifier.padding(12.dp)) {
-                            Text("Версия приложения: 1.0.0", fontWeight = FontWeight.SemiBold)
+                            Text("Версия приложения: $APP_VERSION", fontWeight = FontWeight.SemiBold)
                             Text(
                                 if (devMenuUnlocked) "Режим разработчика активен" else "DrujokHub • drujok",
                                 style = MaterialTheme.typography.labelSmall
@@ -309,6 +309,13 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
     }
 
     selectedRelease?.let { item ->
+        var oldReleases by remember(item.repoName) { mutableStateOf<List<HubRelease>>(emptyList()) }
+        var loadingOld by remember(item.repoName) { mutableStateOf(true) }
+        LaunchedEffect(item.repoName, activeAccount) {
+            loadingOld = true
+            oldReleases = fetchAllReleases(activeAccount, item.repoName)
+            loadingOld = false
+        }
         AlertDialog(
             onDismissRequest = { selectedRelease = null },
             title = { Text("${item.repoName} • ${item.latestTag}") },
@@ -319,6 +326,42 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                     if (item.releaseNotes.isNotEmpty()) Text(item.releaseNotes.take(400), style = MaterialTheme.typography.bodySmall)
                     if (item.apkName != null) Text("Файл: ${item.apkName} (${item.apkSizeMb ?: "?"} МБ)", fontWeight = FontWeight.SemiBold)
                     else Text("В этом репозитории пока нет APK-релиза", style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                    Text("Все версии (включая старые)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    when {
+                        loadingOld -> CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        oldReleases.isEmpty() -> Text("Других релизов нет", style = MaterialTheme.typography.bodySmall)
+                        else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            oldReleases.take(6).forEach { rel ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(rel.latestTag, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        if (rel.publishedAt.isNotEmpty()) {
+                                            Text(
+                                                "${rel.publishedAt}${if (rel.apkSizeMb != null) " • ${rel.apkSizeMb} МБ" else ""}",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                    if (rel.apkUrl != null) {
+                                        TextButton(
+                                            onClick = { downloadApk(context, rel.apkName ?: "${item.repoName}-${rel.latestTag}.apk", rel.apkUrl) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) { Text("Скачать") }
+                                    } else {
+                                        TextButton(
+                                            onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl))) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) { Text("GitHub") }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -656,5 +699,39 @@ private suspend fun fetchOwnerReleases(owner: String): List<HubRelease> = withCo
             } catch (_: Exception) {}
             add(HubRelease(name, desc, tag, published, notes, apkName, apkUrl, apkSizeMb, htmlUrl))
         }
+    }
+}
+
+private suspend fun fetchAllReleases(owner: String, repo: String): List<HubRelease> = withContext(Dispatchers.IO) {
+    try {
+        val arr = JSONArray(httpGetJson("https://api.github.com/repos/$owner/$repo/releases?per_page=15"))
+        buildList {
+            for (i in 0 until arr.length()) {
+                val rel = arr.getJSONObject(i)
+                val tag = rel.optString("tag_name", "release")
+                val published = rel.optString("published_at", "").take(10)
+                val notes = rel.optString("body", "")
+                val htmlUrl = rel.optString("html_url")
+                var apkName: String? = null
+                var apkUrl: String? = null
+                var apkSizeMb: String? = null
+                val assets = rel.optJSONArray("assets")
+                if (assets != null) {
+                    for (j in 0 until assets.length()) {
+                        val a = assets.getJSONObject(j)
+                        val aName = a.optString("name")
+                        if (aName.endsWith(".apk", ignoreCase = true)) {
+                            apkName = aName
+                            apkUrl = a.optString("browser_download_url")
+                            apkSizeMb = "%.1f".format(a.optLong("size", 0L) / (1024.0 * 1024.0))
+                            break
+                        }
+                    }
+                }
+                add(HubRelease(repo, "", tag, published, notes, apkName, apkUrl, apkSizeMb, htmlUrl))
+            }
+        }
+    } catch (_: Exception) {
+        emptyList()
     }
 }

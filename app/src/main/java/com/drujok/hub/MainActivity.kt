@@ -129,6 +129,9 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
     var showSettingsDialog by remember { mutableStateOf(false) }
     var newAccountInput by remember { mutableStateOf("") }
     var selectedRelease by remember { mutableStateOf<HubRelease?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var onlyApk by remember { mutableStateOf(false) }
+    var sortByName by remember { mutableStateOf(false) }
 
     fun saveExtraAccounts(list: List<String>) {
         val extra = list.filter { it != DEFAULT_OWNER }
@@ -207,7 +210,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Защита моего профиля", style = MaterialTheme.typography.bodySmall)
+                            Text("Защита официального профиля", style = MaterialTheme.typography.bodySmall)
                             Switch(checked = protectMyProfile, onCheckedChange = {
                                 protectMyProfile = it
                                 prefs.edit().putBoolean("protect_mine", it).apply()
@@ -239,9 +242,9 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                                     prefs.edit().putBoolean("mine_removed", true).apply()
                                     accounts = accounts.filter { it != DEFAULT_OWNER }
                                     activeAccount = accounts.firstOrNull() ?: ""
-                                    Toast.makeText(context, "Мой профиль удалён из хаба", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Официальный профиль удалён из хаба", Toast.LENGTH_SHORT).show()
                                 }
-                            ) { Text("Удалить мой", maxLines = 1) }
+                            ) { Text("Удалить оф.", maxLines = 1) }
                             Button(
                                 modifier = Modifier.weight(1f),
                                 enabled = myProfileRemoved,
@@ -250,7 +253,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                                     prefs.edit().putBoolean("mine_removed", false).apply()
                                     accounts = (listOf(DEFAULT_OWNER) + accounts).distinct()
                                     activeAccount = DEFAULT_OWNER
-                                    Toast.makeText(context, "Мой профиль восстановлен", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Официальный профиль восстановлен", Toast.LENGTH_SHORT).show()
                                 }
                             ) { Text("Восстановить", maxLines = 1) }
                         }
@@ -323,7 +326,14 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { selectedRelease = null }) { Text("Закрыть") }
+                Row {
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("url", item.apkUrl ?: item.htmlUrl))
+                        Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
+                    }) { Text("Копировать") }
+                    TextButton(onClick = { selectedRelease = null }) { Text("Закрыть") }
+                }
             }
         )
     }
@@ -337,7 +347,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                         Text(
                             when {
                                 activeAccount.isBlank() -> "Нет активного аккаунта"
-                                activeAccount == DEFAULT_OWNER -> "Мой аккаунт • $activeAccount"
+                                activeAccount == DEFAULT_OWNER -> "Официальный • $activeAccount"
                                 else -> "Аккаунт • $activeAccount"
                             },
                             style = MaterialTheme.typography.labelSmall
@@ -360,7 +370,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                     FilterChip(
                         selected = activeAccount == acc,
                         onClick = { activeAccount = acc },
-                        label = { Text(if (isMine) "Мой ($acc)" else acc) },
+                        label = { Text(if (isMine) "Официальный ($acc)" else acc) },
                         leadingIcon = if ((isMine && protectMyProfile) || (!isMine && protectOthers)) {
                             { Icon(Icons.Rounded.Verified, null, modifier = Modifier.size(16.dp)) }
                         } else null,
@@ -383,6 +393,40 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                     )
                 }
             }
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Поиск приложений...") },
+                leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    { IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Rounded.Close, "Очистить") } }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+            LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = onlyApk,
+                        onClick = { onlyApk = !onlyApk },
+                        label = { Text("Только APK") },
+                        leadingIcon = { Icon(Icons.Rounded.Android, null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = sortByName,
+                        onClick = { sortByName = !sortByName },
+                        label = { Text(if (sortByName) "А–Я" else "По дате") },
+                        leadingIcon = { Icon(Icons.Rounded.Sort, null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+                item {
+                    val apkCount = releases.count { it.apkUrl != null }
+                    AssistChip(onClick = {}, label = { Text("Всего: ${releases.size} • APK: $apkCount") })
+                }
+            }
             Box(Modifier.fillMaxSize()) {
                 when {
                     isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -391,12 +435,18 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                         Spacer(Modifier.height(8.dp))
                         Button(onClick = { refresh(activeAccount) }) { Text("Повторить") }
                     }
-                    releases.isEmpty() -> Text("Нет репозиториев для отображения", Modifier.align(Alignment.Center))
-                    else -> LazyVerticalGrid(
+                    else -> {
+                        val filtered = releases
+                            .filter { (!onlyApk || it.apkUrl != null) && (searchQuery.isBlank() || it.repoName.contains(searchQuery, true) || it.description.contains(searchQuery, true)) }
+                            .let { if (sortByName) it.sortedBy { r -> r.repoName.lowercase() } else it }
+                        if (filtered.isEmpty()) {
+                            Text("Ничего не найдено", Modifier.align(Alignment.Center))
+                        } else {
+                            LazyVerticalGrid(
                         columns = GridCells.Fixed(2), contentPadding = PaddingValues(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(releases, key = { it.repoName }) { item ->
+                        items(filtered, key = { it.repoName }) { item ->
                             AppTile(
                                 item = item, onOpen = { selectedRelease = item },
                                 onDownload = {
@@ -404,6 +454,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                                     else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.htmlUrl)))
                                 }
                             )
+                        }
                         }
                     }
                 }

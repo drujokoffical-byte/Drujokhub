@@ -1,0 +1,496 @@
+package com.drujok.hub
+
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+const val DEFAULT_OWNER = "drujokoffical-byte"
+
+data class HubRelease(
+    val repoName: String,
+    val description: String,
+    val latestTag: String,
+    val publishedAt: String,
+    val releaseNotes: String,
+    val apkName: String?,
+    val apkUrl: String?,
+    val apkSizeMb: String?,
+    val htmlUrl: String
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val context = LocalContext.current
+            val prefs = remember { context.getSharedPreferences("drujokhub_prefs", Context.MODE_PRIVATE) }
+            var isDark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
+
+            val scheme = if (isDark) {
+                darkColorScheme(
+                    background = Color(0xFF000000),
+                    surface = Color(0xFF111111),
+                    surfaceVariant = Color(0xFF1C1C1C),
+                    primary = Color(0xFFFFFFFF),
+                    onPrimary = Color(0xFF000000),
+                    onBackground = Color(0xFFFFFFFF),
+                    onSurface = Color(0xFFFFFFFF)
+                )
+            } else {
+                lightColorScheme(
+                    background = Color(0xFFFFFFFF),
+                    surface = Color(0xFFF5F5F5),
+                    surfaceVariant = Color(0xFFECECEC),
+                    primary = Color(0xFF000000),
+                    onPrimary = Color(0xFFFFFFFF),
+                    onBackground = Color(0xFF000000),
+                    onSurface = Color(0xFF000000)
+                )
+            }
+
+            MaterialTheme(colorScheme = scheme) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    DrujokHubScreen(
+                        isDark = isDark,
+                        onToggleTheme = {
+                            isDark = !isDark
+                            prefs.edit().putBoolean("dark", isDark).apply()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("drujokhub_prefs", Context.MODE_PRIVATE) }
+
+    var protectMyProfile by remember { mutableStateOf(prefs.getBoolean("protect_mine", true)) }
+    var protectOthers by remember { mutableStateOf(prefs.getBoolean("protect_others", false)) }
+    var myProfileRemoved by remember { mutableStateOf(prefs.getBoolean("mine_removed", false)) }
+    var devMenuUnlocked by remember { mutableStateOf(prefs.getBoolean("dev_unlocked", false)) }
+    var versionClicks by remember { mutableStateOf(0) }
+
+    fun loadAccounts(): List<String> {
+        val raw = prefs.getString("accounts", "[]") ?: "[]"
+        val extra = runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { arr.getString(it) }
+        }.getOrDefault(emptyList())
+        val base = if (myProfileRemoved && !protectMyProfile) emptyList() else listOf(DEFAULT_OWNER)
+        return (base + extra).distinct()
+    }
+
+    var accounts by remember { mutableStateOf(loadAccounts()) }
+    var activeAccount by remember { mutableStateOf(accounts.firstOrNull() ?: DEFAULT_OWNER) }
+    var releases by remember { mutableStateOf<List<HubRelease>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    var showAddDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var newAccountInput by remember { mutableStateOf("") }
+    var selectedRelease by remember { mutableStateOf<HubRelease?>(null) }
+
+    fun saveExtraAccounts(list: List<String>) {
+        val extra = list.filter { it != DEFAULT_OWNER }
+        val arr = JSONArray()
+        extra.forEach { arr.put(it) }
+        prefs.edit().putString("accounts", arr.toString()).apply()
+    }
+
+    fun refresh(owner: String) {
+        if (owner.isBlank()) {
+            releases = emptyList()
+            return
+        }
+        scope.launch {
+            isLoading = true
+            errorMsg = null
+            try {
+                releases = fetchOwnerReleases(owner)
+            } catch (e: Exception) {
+                errorMsg = "Ошибка загрузки: ${e.message}"
+                releases = emptyList()
+            } finally {
+                isLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(activeAccount) { refresh(activeAccount) }
+
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            title = { Text("Настройки") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Тёмная тема")
+                        Switch(checked = isDark, onCheckedChange = { onToggleTheme() })
+                    }
+                    HorizontalDivider()
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            if (!devMenuUnlocked) {
+                                versionClicks++
+                                val left = 5 - versionClicks
+                                if (left <= 0) {
+                                    devMenuUnlocked = true
+                                    prefs.edit().putBoolean("dev_unlocked", true).apply()
+                                    Toast.makeText(context, "Меню разработчика открыто!", Toast.LENGTH_SHORT).show()
+                                } else if (left <= 3) {
+                                    Toast.makeText(context, "Осталось нажатий: $left", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text("Версия приложения: 1.0.0", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (devMenuUnlocked) "Режим разработчика активен" else "DrujokHub • drujok",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+
+                    if (devMenuUnlocked) {
+                        HorizontalDivider()
+                        Text("Меню разработчика", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Защита моего профиля", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = protectMyProfile, onCheckedChange = {
+                                protectMyProfile = it
+                                prefs.edit().putBoolean("protect_mine", it).apply()
+                                if (it && myProfileRemoved) {
+                                    myProfileRemoved = false
+                                    prefs.edit().putBoolean("mine_removed", false).apply()
+                                    accounts = (listOf(DEFAULT_OWNER) + accounts).distinct()
+                                    activeAccount = DEFAULT_OWNER
+                                }
+                            })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Защита для других аккаунтов", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = protectOthers, onCheckedChange = {
+                                protectOthers = it
+                                prefs.edit().putBoolean("protect_others", it).apply()
+                            })
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                                enabled = !protectMyProfile && !myProfileRemoved,
+                                onClick = {
+                                    myProfileRemoved = true
+                                    prefs.edit().putBoolean("mine_removed", true).apply()
+                                    accounts = accounts.filter { it != DEFAULT_OWNER }
+                                    activeAccount = accounts.firstOrNull() ?: ""
+                                    Toast.makeText(context, "Мой профиль удалён из хаба", Toast.LENGTH_SHORT).show()
+                                }
+                            ) { Text("Удалить мой", maxLines = 1) }
+                            Button(
+                                modifier = Modifier.weight(1f),
+                                enabled = myProfileRemoved,
+                                onClick = {
+                                    myProfileRemoved = false
+                                    prefs.edit().putBoolean("mine_removed", false).apply()
+                                    accounts = (listOf(DEFAULT_OWNER) + accounts).distinct()
+                                    activeAccount = DEFAULT_OWNER
+                                    Toast.makeText(context, "Мой профиль восстановлен", Toast.LENGTH_SHORT).show()
+                                }
+                            ) { Text("Восстановить", maxLines = 1) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettingsDialog = false }) { Text("Закрыть") }
+            }
+        )
+    }
+
+    if (showAddDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("Добавить аккаунт GitHub") },
+            text = {
+                OutlinedTextField(
+                    value = newAccountInput,
+                    onValueChange = { newAccountInput = it },
+                    placeholder = { Text("https://github.com/user или логин") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val cleaned = extractUsername(newAccountInput)
+                    if (cleaned.isNotEmpty()) {
+                        if (!accounts.contains(cleaned)) {
+                            accounts = accounts + cleaned
+                            saveExtraAccounts(accounts)
+                        }
+                        activeAccount = cleaned
+                        newAccountInput = ""
+                        showAddDialog = false
+                    }
+                }) { Text("Добавить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("Отмена") }
+            }
+        )
+    }
+
+    selectedRelease?.let { item ->
+        AlertDialog(
+            onDismissRequest = { selectedRelease = null },
+            title = { Text("${item.repoName} • ${item.latestTag}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(item.description, style = MaterialTheme.typography.bodyMedium)
+                    if (item.publishedAt.isNotEmpty()) Text("Обновлено: ${item.publishedAt}", style = MaterialTheme.typography.labelSmall)
+                    if (item.releaseNotes.isNotEmpty()) Text(item.releaseNotes.take(400), style = MaterialTheme.typography.bodySmall)
+                    if (item.apkName != null) Text("Файл: ${item.apkName} (${item.apkSizeMb ?: "?"} МБ)", fontWeight = FontWeight.SemiBold)
+                    else Text("В этом репозитории пока нет APK-релиза", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                if (item.apkUrl != null) {
+                    Button(onClick = {
+                        downloadApk(context, item.apkName ?: "${item.repoName}.apk", item.apkUrl)
+                        selectedRelease = null
+                    }) { Text("Скачать APK") }
+                } else {
+                    Button(onClick = {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.htmlUrl)))
+                        selectedRelease = null
+                    }) { Text("Открыть GitHub") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedRelease = null }) { Text("Закрыть") }
+            }
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("DrujokHub", fontWeight = FontWeight.Bold)
+                        Text(
+                            when {
+                                activeAccount.isBlank() -> "Нет активного аккаунта"
+                                activeAccount == DEFAULT_OWNER -> "Мой аккаунт • $activeAccount"
+                                else -> "Аккаунт • $activeAccount"
+                            },
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { refresh(activeAccount) }) { Icon(Icons.Rounded.Refresh, "Обновить") }
+                    IconButton(onClick = { showAddDialog = true }) { Icon(Icons.Rounded.PersonAdd, "Добавить аккаунт") }
+                    IconButton(onClick = { showSettingsDialog = true }) { Icon(Icons.Rounded.Settings, "Настройки") }
+                }
+            )
+        }
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(accounts) { acc ->
+                    val isMine = acc == DEFAULT_OWNER
+                    val canRemove = if (isMine) !protectMyProfile else !protectOthers
+                    FilterChip(
+                        selected = activeAccount == acc,
+                        onClick = { activeAccount = acc },
+                        label = { Text(if (isMine) "Мой ($acc)" else acc) },
+                        leadingIcon = if ((isMine && protectMyProfile) || (!isMine && protectOthers)) {
+                            { Icon(Icons.Rounded.Verified, null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        trailingIcon = if (canRemove) {
+                            {
+                                Icon(
+                                    Icons.Rounded.Close, "Удалить",
+                                    modifier = Modifier.size(16.dp).clickable {
+                                        if (isMine) {
+                                            myProfileRemoved = true
+                                            prefs.edit().putBoolean("mine_removed", true).apply()
+                                        }
+                                        accounts = accounts.filter { it != acc }
+                                        saveExtraAccounts(accounts)
+                                        if (activeAccount == acc) activeAccount = accounts.firstOrNull() ?: ""
+                                    }
+                                )
+                            }
+                        } else null
+                    )
+                }
+            }
+            Box(Modifier.fillMaxSize()) {
+                when {
+                    isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    errorMsg != null -> Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(errorMsg!!, color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(8.dp))
+                        Button(onClick = { refresh(activeAccount) }) { Text("Повторить") }
+                    }
+                    releases.isEmpty() -> Text("Нет репозиториев для отображения", Modifier.align(Alignment.Center))
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Fixed(2), contentPadding = PaddingValues(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(releases, key = { it.repoName }) { item ->
+                            AppTile(
+                                item = item, onOpen = { selectedRelease = item },
+                                onDownload = {
+                                    if (item.apkUrl != null) downloadApk(context, item.apkName ?: "${item.repoName}.apk", item.apkUrl)
+                                    else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.htmlUrl)))
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppTile(item: HubRelease, onOpen: () -> Unit, onDownload: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
+        shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (item.apkUrl != null) Icons.Rounded.Android else Icons.Rounded.Code, null, modifier = Modifier.size(28.dp))
+                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Text(item.latestTag, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1)
+                }
+            }
+            Text(item.repoName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.description.ifBlank { "Репозиторий GitHub" }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.heightIn(min = 34.dp))
+            Button(onClick = onDownload, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                Icon(if (item.apkUrl != null) Icons.Rounded.Download else Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (item.apkUrl != null) "Скачать" else "Открыть", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+private fun extractUsername(input: String): String =
+    input.trim().removePrefix("https://github.com/").removePrefix("http://github.com/").removePrefix("github.com/").substringBefore("/").trim()
+
+private fun downloadApk(context: Context, fileName: String, url: String) {
+    try {
+        val req = DownloadManager.Request(Uri.parse(url)).setTitle(fileName).setDescription("Загрузка из DrujokHub")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+        Toast.makeText(context, "Загрузка $fileName → Загрузки", Toast.LENGTH_SHORT).show()
+    } catch (e: Exception) {
+        Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private suspend fun httpGetJson(urlString: String): String = withContext(Dispatchers.IO) {
+    val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 9000; readTimeout = 9000
+        setRequestProperty("Accept", "application/vnd.github+json")
+        setRequestProperty("User-Agent", "DrujokHub/1.0")
+    }
+    try { conn.inputStream.bufferedReader().use { it.readText() } } finally { conn.disconnect() }
+}
+
+private suspend fun fetchOwnerReleases(owner: String): List<HubRelease> = withContext(Dispatchers.IO) {
+    val reposArr = JSONArray(httpGetJson("https://api.github.com/users/$owner/repos?sort=updated&per_page=30"))
+    buildList {
+        for (i in 0 until reposArr.length()) {
+            val repo = reposArr.getJSONObject(i)
+            val name = repo.optString("name")
+            val desc = repo.optString("description").takeIf { it != "null" } ?: ""
+            val htmlUrl = repo.optString("html_url")
+            var tag = "нет релиза"; var published = ""; var notes = ""
+            var apkName: String? = null; var apkUrl: String? = null; var apkSizeMb: String? = null
+            try {
+                val rel = JSONObject(httpGetJson("https://api.github.com/repos/$owner/$name/releases/latest"))
+                tag = rel.optString("tag_name", "release")
+                published = rel.optString("published_at", "").take(10)
+                notes = rel.optString("body", "")
+                val assets = rel.optJSONArray("assets")
+                if (assets != null) {
+                    for (j in 0 until assets.length()) {
+                        val a = assets.getJSONObject(j)
+                        val aName = a.optString("name")
+                        if (aName.endsWith(".apk", ignoreCase = true)) {
+                            apkName = aName
+                            apkUrl = a.optString("browser_download_url")
+                            apkSizeMb = "%.1f".format(a.optLong("size", 0L) / (1024.0 * 1024.0))
+                            break
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            add(HubRelease(name, desc, tag, published, notes, apkName, apkUrl, apkSizeMb, htmlUrl))
+        }
+    }
+}

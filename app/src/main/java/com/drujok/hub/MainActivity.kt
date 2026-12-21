@@ -634,28 +634,35 @@ private fun isNewerVersion(latestTag: String, current: String): Boolean {
 
 private suspend fun checkSelfUpdate(): HubRelease? = withContext(Dispatchers.IO) {
     try {
-        val rel = JSONObject(httpGetJson("https://api.github.com/repos/$DEFAULT_OWNER/Drujokhub/releases/latest"))
-        val tag = rel.optString("tag_name", "")
-        if (tag.isBlank() || !isNewerVersion(tag, APP_VERSION)) return@withContext null
-        val assets = rel.optJSONArray("assets") ?: return@withContext null
-        for (j in 0 until assets.length()) {
-            val a = assets.getJSONObject(j)
-            val aName = a.optString("name")
-            if (aName.endsWith(".apk", ignoreCase = true)) {
-                return@withContext HubRelease(
-                    repoName = "DrujokHub",
-                    description = "Доступна новая версия $tag",
-                    latestTag = tag,
-                    publishedAt = rel.optString("published_at", "").take(10),
-                    releaseNotes = rel.optString("body", ""),
-                    apkName = aName,
-                    apkUrl = a.optString("browser_download_url"),
-                    apkSizeMb = "%.1f".format(a.optLong("size", 0L) / (1024.0 * 1024.0)),
-                    htmlUrl = rel.optString("html_url")
-                )
+        val arr = JSONArray(httpGetJson("https://api.github.com/repos/$DEFAULT_OWNER/Drujokhub/releases?per_page=10"))
+        var best: HubRelease? = null
+        var bestTag = APP_VERSION
+        for (i in 0 until arr.length()) {
+            val rel = arr.getJSONObject(i)
+            val tag = rel.optString("tag_name", "").ifBlank { rel.optString("name", "") }
+            if (tag.isBlank() || !isNewerVersion(tag, bestTag)) continue
+            val assets = rel.optJSONArray("assets") ?: continue
+            for (j in 0 until assets.length()) {
+                val a = assets.getJSONObject(j)
+                val aName = a.optString("name")
+                if (aName.endsWith(".apk", ignoreCase = true)) {
+                    bestTag = tag
+                    best = HubRelease(
+                        repoName = "DrujokHub",
+                        description = "Доступна новая версия $tag",
+                        latestTag = tag,
+                        publishedAt = rel.optString("published_at", "").take(10),
+                        releaseNotes = rel.optString("body", ""),
+                        apkName = aName,
+                        apkUrl = a.optString("browser_download_url"),
+                        apkSizeMb = "%.1f".format(a.optLong("size", 0L) / (1024.0 * 1024.0)),
+                        htmlUrl = rel.optString("html_url")
+                    )
+                    break
+                }
             }
         }
-        null
+        best
     } catch (_: Exception) { null }
 }
 

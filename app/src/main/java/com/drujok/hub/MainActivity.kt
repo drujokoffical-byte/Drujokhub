@@ -461,6 +461,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
             }
         }
     }
+                }
 }
 
 @Composable

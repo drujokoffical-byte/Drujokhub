@@ -4,6 +4,12 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
 import android.os.Bundle
 import android.os.Environment
 import android.widget.Toast
@@ -38,6 +44,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 const val DEFAULT_OWNER = "drujokoffical-byte"
+const val APP_VERSION = "1.1.0"
 
 data class HubRelease(
     val repoName: String,
@@ -130,6 +137,8 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
     var newAccountInput by remember { mutableStateOf("") }
     var selectedRelease by remember { mutableStateOf<HubRelease?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var selfUpdate by remember { mutableStateOf<HubRelease?>(null) }
+    LaunchedEffect(Unit) { selfUpdate = checkSelfUpdate() }
     var onlyApk by remember { mutableStateOf(false) }
     var sortByName by remember { mutableStateOf(false) }
 
@@ -317,7 +326,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                     Button(onClick = {
                         downloadApk(context, item.apkName ?: "${item.repoName}.apk", item.apkUrl)
                         selectedRelease = null
-                    }) { Text("Скачать APK") }
+                    }) { Text("Скачать и установить") }
                 } else {
                     Button(onClick = {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.htmlUrl)))
@@ -391,6 +400,27 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                             }
                         } else null
                     )
+                }
+            }
+            selfUpdate?.let { upd ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Доступно обновление ${upd.latestTag}", fontWeight = FontWeight.Bold)
+                            Text("Текущая версия: $APP_VERSION", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Button(onClick = {
+                            if (upd.apkUrl != null) downloadApk(context, upd.apkName ?: "DrujokHub.apk", upd.apkUrl)
+                        }) { Text("Обновить") }
+                    }
                 }
             }
             OutlinedTextField(
@@ -492,16 +522,98 @@ fun AppTile(item: HubRelease, onOpen: () -> Unit, onDownload: () -> Unit) {
 private fun extractUsername(input: String): String =
     input.trim().removePrefix("https://github.com/").removePrefix("http://github.com/").removePrefix("github.com/").substringBefore("/").trim()
 
+private fun installApk(context: Context, file: File) {
+    try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(context, "Разрешите установку из DrujokHub", Toast.LENGTH_LONG).show()
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+            )
+            return
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        Toast.makeText(context, "Ошибка установки: ${e.message}", Toast.LENGTH_LONG).show()
+    }
+}
+
 private fun downloadApk(context: Context, fileName: String, url: String) {
     try {
-        val req = DownloadManager.Request(Uri.parse(url)).setTitle(fileName).setDescription("Загрузка из DrujokHub")
+        val outFile = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
+        if (outFile.exists()) outFile.delete()
+
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val req = DownloadManager.Request(Uri.parse(url))
+            .setTitle(fileName)
+            .setDescription("Загрузка и установка из DrujokHub")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-        (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
-        Toast.makeText(context, "Загрузка $fileName → Загрузки", Toast.LENGTH_SHORT).show()
+            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+        val downloadId = dm.enqueue(req)
+        Toast.makeText(context, "Скачиваю $fileName...", Toast.LENGTH_SHORT).show()
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val id = intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) ?: -1L
+                if (id == downloadId) {
+                    try { context.unregisterReceiver(this) } catch (_: Exception) {}
+                    if (outFile.exists()) installApk(context, outFile)
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE))
+        }
     } catch (e: Exception) {
         Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
     }
+}
+
+private fun isNewerVersion(latestTag: String, current: String): Boolean {
+    val cleanLatest = latestTag.trimStart('v', 'V').split("-")[0]
+    val cleanCurrent = current.trimStart('v', 'V').split("-")[0]
+    val lParts = cleanLatest.split(".").map { it.toIntOrNull() ?: 0 }
+    val cParts = cleanCurrent.split(".").map { it.toIntOrNull() ?: 0 }
+    val max = maxOf(lParts.size, cParts.size)
+    for (i in 0 until max) {
+        val l = lParts.getOrElse(i) { 0 }
+        val c = cParts.getOrElse(i) { 0 }
+        if (l != c) return l > c
+    }
+    return false
+}
+
+private suspend fun checkSelfUpdate(): HubRelease? = withContext(Dispatchers.IO) {
+    try {
+        val rel = JSONObject(httpGetJson("https://api.github.com/repos/$DEFAULT_OWNER/Drujokhub/releases/latest"))
+        val tag = rel.optString("tag_name", "")
+        if (tag.isBlank() || !isNewerVersion(tag, APP_VERSION)) return@withContext null
+        val assets = rel.optJSONArray("assets") ?: return@withContext null
+        for (j in 0 until assets.length()) {
+            val a = assets.getJSONObject(j)
+            val aName = a.optString("name")
+            if (aName.endsWith(".apk", ignoreCase = true)) {
+                return@withContext HubRelease(
+                    repoName = "DrujokHub",
+                    description = "Доступна новая версия $tag",
+                    latestTag = tag,
+                    publishedAt = rel.optString("published_at", "").take(10),
+                    releaseNotes = rel.optString("body", ""),
+                    apkName = aName,
+                    apkUrl = a.optString("browser_download_url"),
+                    apkSizeMb = "%.1f".format(a.optLong("size", 0L) / (1024.0 * 1024.0)),
+                    htmlUrl = rel.optString("html_url")
+                )
+            }
+        }
+        null
+    } catch (_: Exception) { null }
 }
 
 private suspend fun httpGetJson(urlString: String): String = withContext(Dispatchers.IO) {

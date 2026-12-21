@@ -46,10 +46,14 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_name }}
           name: "DrujokHub ${{ github.ref_name }}"
           body: |
             Релиз **DrujokHub** (`${{ github.ref_name }}`):
             - Дизайн плитками, чёрная и белая тема
+            - Поиск, фильтр «Только APK», сортировка, копирование ссылки и счётчик
             - Скрытое меню разработчика (5 тапов по версии в Настройках)
-            - Защита и восстановление своего профиля + защита для других аккаунтов
+            - Защита и восстановление официального профиля + защита для других аккаунтов
           files: app/build/outputs/apk/debug/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

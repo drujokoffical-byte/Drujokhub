@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,7 +46,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 const val DEFAULT_OWNER = "drujokoffical-byte"
-const val APP_VERSION = "1.3.2"
+const val APP_VERSION = "1.3.3"
 
 data class HubRelease(
     val repoName: String,
@@ -115,6 +117,7 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
     var myProfileRemoved by remember { mutableStateOf(prefs.getBoolean("mine_removed", false)) }
     var devMenuUnlocked by remember { mutableStateOf(prefs.getBoolean("dev_unlocked", false)) }
     var tokenInput by remember { mutableStateOf(prefs.getString("gh_token", "") ?: "") }
+    var showToken by remember { mutableStateOf(false) }
     LaunchedEffect(tokenInput) { githubToken = tokenInput.trim() }
     var versionClicks by remember { mutableStateOf(0) }
 
@@ -195,6 +198,15 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                         },
                         label = { Text("GitHub Token (необязательно)") },
                         placeholder = { Text("ghp_... — 5000 запросов/ч") },
+                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showToken = !showToken }) {
+                                Icon(
+                                    if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showToken) "Скрыть" else "Показать"
+                                )
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

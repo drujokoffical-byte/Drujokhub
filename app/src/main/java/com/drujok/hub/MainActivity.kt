@@ -44,7 +44,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 const val DEFAULT_OWNER = "drujokoffical-byte"
-const val APP_VERSION = "1.3.1"
+const val APP_VERSION = "1.3.2"
 
 data class HubRelease(
     val repoName: String,
@@ -114,6 +114,8 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
     var protectOthers by remember { mutableStateOf(prefs.getBoolean("protect_others", false)) }
     var myProfileRemoved by remember { mutableStateOf(prefs.getBoolean("mine_removed", false)) }
     var devMenuUnlocked by remember { mutableStateOf(prefs.getBoolean("dev_unlocked", false)) }
+    var tokenInput by remember { mutableStateOf(prefs.getString("gh_token", "") ?: "") }
+    LaunchedEffect(tokenInput) { githubToken = tokenInput.trim() }
     var versionClicks by remember { mutableStateOf(0) }
 
     fun loadAccounts(): List<String> {
@@ -184,6 +186,18 @@ fun DrujokHubScreen(isDark: Boolean, onToggleTheme: () -> Unit) {
                         Text("Тёмная тема")
                         Switch(checked = isDark, onCheckedChange = { onToggleTheme() })
                     }
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = {
+                            tokenInput = it
+                            githubToken = it.trim()
+                            prefs.edit().putString("gh_token", it.trim()).apply()
+                        },
+                        label = { Text("GitHub Token (необязательно)") },
+                        placeholder = { Text("ghp_... — 5000 запросов/ч") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     HorizontalDivider()
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -666,13 +680,29 @@ private suspend fun checkSelfUpdate(): HubRelease? = withContext(Dispatchers.IO)
     } catch (_: Exception) { null }
 }
 
+var githubToken: String = ""
+
 private suspend fun httpGetJson(urlString: String): String = withContext(Dispatchers.IO) {
     val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
         connectTimeout = 9000; readTimeout = 9000
         setRequestProperty("Accept", "application/vnd.github+json")
-        setRequestProperty("User-Agent", "DrujokHub/1.0")
+        setRequestProperty("User-Agent", "DrujokHub/1.3.2")
+        if (githubToken.isNotBlank()) {
+            setRequestProperty("Authorization", "Bearer ${githubToken.trim()}")
+        }
     }
-    try { conn.inputStream.bufferedReader().use { it.readText() } } finally { conn.disconnect() }
+    try {
+        val code = conn.responseCode
+        if (code == 403) {
+            throw IllegalStateException("Лимит GitHub API (60/ч). Подожди или укажи токен в Настройках.")
+        }
+        if (code == 404) {
+            throw IllegalStateException("Аккаунт или релиз не найден (404).")
+        }
+        conn.inputStream.bufferedReader().use { it.readText() }
+    } finally {
+        conn.disconnect()
+    }
 }
 
 private suspend fun fetchOwnerReleases(owner: String): List<HubRelease> = withContext(Dispatchers.IO) {

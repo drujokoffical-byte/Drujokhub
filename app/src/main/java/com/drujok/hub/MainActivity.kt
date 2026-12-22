@@ -44,7 +44,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 const val DEFAULT_OWNER = "drujokoffical-byte"
-const val APP_VERSION = "1.3.0"
+const val APP_VERSION = "1.3.1"
 
 data class HubRelease(
     val repoName: String,
@@ -686,20 +686,37 @@ private suspend fun fetchOwnerReleases(owner: String): List<HubRelease> = withCo
             var tag = "нет релиза"; var published = ""; var notes = ""
             var apkName: String? = null; var apkUrl: String? = null; var apkSizeMb: String? = null
             try {
-                val rel = JSONObject(httpGetJson("https://api.github.com/repos/$owner/$name/releases/latest"))
-                tag = rel.optString("tag_name", "release")
-                published = rel.optString("published_at", "").take(10)
-                notes = rel.optString("body", "")
-                val assets = rel.optJSONArray("assets")
-                if (assets != null) {
-                    for (j in 0 until assets.length()) {
-                        val a = assets.getJSONObject(j)
-                        val aName = a.optString("name")
-                        if (aName.endsWith(".apk", ignoreCase = true)) {
-                            apkName = aName
-                            apkUrl = a.optString("browser_download_url")
-                            apkSizeMb = "%.1f".format(a.optLong("size", 0L) / (1024.0 * 1024.0))
-                            break
+                val arr = JSONArray(httpGetJson("https://api.github.com/repos/$owner/$name/releases?per_page=10"))
+                var bestTag = ""
+                for (r in 0 until arr.length()) {
+                    val rel = arr.getJSONObject(r)
+                    val curTag = rel.optString("tag_name", "").ifBlank { rel.optString("name", "") }
+                    if (curTag.isBlank()) continue
+                    if (bestTag.isBlank() || isNewerVersion(curTag, bestTag)) {
+                        var curApkName: String? = null
+                        var curApkUrl: String? = null
+                        var curApkSize: String? = null
+                        val assets = rel.optJSONArray("assets")
+                        if (assets != null) {
+                            for (j in 0 until assets.length()) {
+                                val a = assets.getJSONObject(j)
+                                val aName = a.optString("name")
+                                if (aName.endsWith(".apk", ignoreCase = true)) {
+                                    curApkName = aName
+                                    curApkUrl = a.optString("browser_download_url")
+                                    curApkSize = "%.1f".format(a.optLong("size", 0L) / (1024.0 * 1024.0))
+                                    break
+                                }
+                            }
+                        }
+                        if (curApkUrl != null || apkUrl == null) {
+                            bestTag = curTag
+                            tag = curTag
+                            published = rel.optString("published_at", "").take(10)
+                            notes = rel.optString("body", "")
+                            apkName = curApkName
+                            apkUrl = curApkUrl
+                            apkSizeMb = curApkSize
                         }
                     }
                 }

@@ -48,12 +48,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: "DrujokHub ${{ github.ref_name }}"
-          body: |
-            Релиз **DrujokHub** (`${{ github.ref_name }}`):
-            - Дизайн плитками, чёрная и белая тема
-            - Поиск, фильтр «Только APK», сортировка, копирование ссылки и счётчик
-            - Скрытое меню разработчика (5 тапов по версии в Настройках)
-            - Защита и восстановление официального профиля + защита для других аккаунтов
+          generate_release_notes: true
           files: app/build/outputs/apk/debug/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
